@@ -18,6 +18,13 @@ namespace UniCli.Server.Editor
     {
         static EditorEventSources()
         {
+            // Import workers load every editor assembly too. Nothing here would leak out of one --
+            // SessionState is per process -- but a worker would spend its life recording events
+            // nobody can read, and subscribing to its log stream besides. The bootstrap already
+            // stands down in workers for the same reason; this is the fork's other entry point.
+            if (AssetDatabase.IsAssetImportWorkerProcess())
+                return;
+
             CompilationPipeline.compilationStarted -= OnCompilationStarted;
             CompilationPipeline.compilationStarted += OnCompilationStarted;
             CompilationPipeline.compilationFinished -= OnCompilationFinished;

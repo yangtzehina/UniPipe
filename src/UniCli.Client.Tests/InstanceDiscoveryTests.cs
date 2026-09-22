@@ -154,6 +154,7 @@ public class ProjectResolverMatchTests
 /// Reading the registry. Records outlive the editors that wrote them, and a record can be caught
 /// mid-write, so the reader has to survive whatever it finds on disk.
 /// </summary>
+[Collection("UnicliHome")]
 public class InstanceDirectoryReadTests : System.IDisposable
 {
     private readonly string _home;
@@ -269,5 +270,126 @@ public class InstanceDirectoryReadTests : System.IDisposable
         Assert.Equal(1, pruned);
         Assert.Single(InstanceDirectory.ReadAll());
         Assert.Equal("Live", InstanceDirectory.ReadAll()[0].projectName);
+    }
+}
+
+/// <summary>
+/// How a record's liveness is decided.
+///
+/// The pipe decides, not the recorded pid. Measured on 2022.3 with parallel import on: an asset
+/// import worker wrote its own pid into a live editor's record, and when the worker exited a
+/// pid-first check pruned an editor that was still serving. These pin the order.
+/// </summary>
+[Collection("UnicliHome")]
+public class InstanceProbeTests : System.IDisposable
+{
+    // Nothing runs with this pid: GetProcessById throws for it, which reads as "not alive".
+    private const int DeadPid = 2_000_000_000;
+
+    private readonly string _home;
+    private readonly string? _previousHome;
+    private readonly System.Threading.CancellationTokenSource _stop = new();
+
+    public InstanceProbeTests()
+    {
+        _previousHome = System.Environment.GetEnvironmentVariable(InstanceRegistry.HomeVariable);
+        _home = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(), "unicli-probe-" + System.Guid.NewGuid().ToString("n"));
+        System.IO.Directory.CreateDirectory(System.IO.Path.Combine(_home, "instances"));
+        System.Environment.SetEnvironmentVariable(InstanceRegistry.HomeVariable, _home);
+    }
+
+    public void Dispose()
+    {
+        _stop.Cancel();
+        System.Environment.SetEnvironmentVariable(InstanceRegistry.HomeVariable, _previousHome);
+        try { System.IO.Directory.Delete(_home, recursive: true); }
+        catch (System.IO.IOException) { }
+    }
+
+    // Short: macOS puts the pipe's socket under a long temp path, and Unix socket paths are capped.
+    private static string NewPipeName() => "uct" + System.Guid.NewGuid().ToString("n").Substring(0, 8);
+
+    private static InstanceRecord Record(string pipeName, int pid) => new()
+    {
+        pipeName = pipeName,
+        projectName = "Game",
+        projectPath = "/work/Game",
+        unityVersion = "2022.3.62f3",
+        pid = pid
+    };
+
+    /// <summary>Answers the handshake the way the editor's server does, and nothing more.</summary>
+    private void ServeHandshakes(string pipeName)
+    {
+        var token = _stop.Token;
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                using var server = new System.IO.Pipes.NamedPipeServerStream(
+                    pipeName, System.IO.Pipes.PipeDirection.InOut,
+                    System.IO.Pipes.NamedPipeServerStream.MaxAllowedServerInstances,
+                    System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous);
+                try
+                {
+                    await server.WaitForConnectionAsync(token);
+                    var request = new byte[ProtocolConstants.HandshakeSize];
+                    var read = 0;
+                    while (read < request.Length)
+                    {
+                        var n = await server.ReadAsync(request.AsMemory(read), token);
+                        if (n == 0) break;
+                        read += n;
+                    }
+
+                    var reply = ProtocolConstants.BuildHandshakeBuffer();
+                    await server.WriteAsync(reply.AsMemory(), token);
+                    await server.FlushAsync(token);
+                }
+                catch (System.OperationCanceledException) { return; }
+                catch (System.IO.IOException) { }
+            }
+        }, token);
+    }
+
+    [Fact]
+    public async Task ADeadPidWithAnAnsweringPipe_IsReady_AndIsNotPruned()
+    {
+        // Exactly the case measured: the record carries an exited worker's pid while the editor
+        // behind the pipe is serving.
+        var pipe = NewPipeName();
+        ServeHandshakes(pipe);
+        var record = Record(pipe, DeadPid);
+        System.IO.File.WriteAllText(InstanceRegistry.GetRecordPath(pipe),
+            JsonSerializer.Serialize(record, ProtocolJsonContext.Default.InstanceRecord));
+
+        var entry = await InstanceDirectory.ProbeAsync(record);
+        var pruned = InstanceDirectory.PruneStale(new[] { entry });
+
+        Assert.Equal(InstanceState.Ready, entry.State);
+        Assert.Equal(0, pruned);
+        Assert.True(System.IO.File.Exists(InstanceRegistry.GetRecordPath(pipe)),
+            "an editor that answers must never be deleted from the registry");
+    }
+
+    [Fact]
+    public async Task ADeadPidWithASilentPipe_IsStale()
+    {
+        var entry = await InstanceDirectory.ProbeAsync(Record(NewPipeName(), DeadPid));
+
+        Assert.Equal(InstanceState.Stale, entry.State);
+    }
+
+    [Fact]
+    public async Task ALivePidWithASilentPipe_IsReloading_NotStale()
+    {
+        // A domain reload: the process is up, the server is being rebuilt. Waiting is the right
+        // response, and pruning would be wrong.
+        var pid = System.Environment.ProcessId;
+
+        var entry = await InstanceDirectory.ProbeAsync(Record(NewPipeName(), pid));
+
+        Assert.Equal(InstanceState.Reloading, entry.State);
     }
 }

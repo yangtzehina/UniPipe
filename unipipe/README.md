@@ -48,7 +48,7 @@ natively, the bridge becomes a reference implementation rather than a dependency
 Usable. The routing layer, the write-safety ring, self-hosted hot reload, MCP, the event channel,
 multi-instance discovery, the headless environment gate, render statistics and the read-only player
 tier have all landed and are verified against a live editor and a real build — the plan carries the
-measurements, one per capability. Unity EditMode 259/259, client 71/71.
+measurements, one per capability. Unity EditMode 259/259, client 74/74.
 
 Measured on Unity 2022.3.62f3 / macOS arm64, and **only** there. The repository carries sample
 projects for 6000.0 and 6000.5; none of this work has been run against them, and several pieces are

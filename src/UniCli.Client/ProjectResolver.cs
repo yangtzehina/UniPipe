@@ -48,6 +48,12 @@ internal static class ProjectResolver
         }
 
         var entries = await InstanceDirectory.ProbeAllAsync();
+
+        // A stale record now costs a connect timeout to rule out, so clear it on the way past
+        // rather than paying that on every call that resolves through the registry. Safe for the
+        // same reason the listing's pruning is: stale means no pipe and no process.
+        InstanceDirectory.PruneStale(entries);
+
         var matched = Match(selector, entries);
 
         return matched.IsError ? matched : Remember(matched.SuccessValue);

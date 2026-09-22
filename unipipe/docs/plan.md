@@ -414,7 +414,15 @@ Not claims — measurements, on Unity 2022.3.62f3 / macOS arm64.
   package initializing the connection itself, a `-batchmode` editor driving an IL2CPP player
   stripped at High tracked the scene's batching alternation with no counter unavailable.
 
-- **Current totals: Unity EditMode 259/259, client 71/71**, zero formatting diffs.
+- **Import workers no longer impersonate the editor.** With parallel import on, a worker ran the
+  editor's startup code and wrote its own pid into both the instance record and `server.pid`; when
+  it exited, discovery pruned a live editor and name addressing failed. Upstream's #163 guards the
+  bootstrap; the fork guards its event sources too and makes the client ask the pipe before the
+  pid. Re-measured on the same project with two workers running: the editor's pid held, killing the
+  workers left it `ready` and addressable, and a record carrying a dead pid was kept while its pipe
+  answered.
+
+- **Current totals: Unity EditMode 259/259, client 74/74**, zero formatting diffs.
 
 Still assumption: everything beyond replacing a single method body — signature changes, added
 fields, rebinding callers that already resolved the old shape. Those are the cases SingularityGroup

@@ -68,7 +68,7 @@ unicli exec Remote.Invoke '{"command":"Debug.RenderStats"}'
 - 合批归因：20 个立方体 20 种材质 = 71 批；同样的立方体换成一个开 instancing 的共享材质 = 7 批，归因为 4 个 instanced 批覆盖 68 次调用。
 - Player 档：真实 development build 里 23 批 ↔ 4 批随场景切换，三角形恒为 1924（几何没变，只有合批变）。Mono 与 IL2CPP 两个后端在 High 裁剪 + 引擎代码裁剪下，8 条远程命令与 15 个计数器全部存活。
 - 完整无头链路：`-batchmode` 编辑器驱动 IL2CPP/High 裁剪的 player，端到端通。
-- 测试：Unity EditMode 259/259，客户端 71/71。
+- 测试：Unity EditMode 259/259，客户端 74/74。
 
 **同样要说清楚没测的：** 上面这一切**只在 2022.3.62f3 上验过**。仓库里带着 Unity 6000.0 与 6000.5 的样例工程，但这些能力都还没在那两个版本上跑过，而其中有几处结构上就对版本敏感（`UnityStats` 的字段集、profiler 计数器名、帧调试器那个已知搬过家的命名空间）。
 

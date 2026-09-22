@@ -107,16 +107,26 @@ internal static class InstanceDirectory
 
     public static async Task<InstanceEntry> ProbeAsync(InstanceRecord record)
     {
-        if (!IsProcessAlive(record.pid))
-            return new InstanceEntry(record, InstanceState.Stale);
-
-        using var client = new PipeClient(record.pipeName);
-        var connected = await client.ConnectAsync(ProbeTimeoutMs);
-
+        // The pipe decides, not the recorded pid. An asset import worker loads the same editor
+        // assemblies, and before the bootstrap learned to stand down in workers it wrote its own
+        // pid into this record. When that worker exited, a pid-first check declared the live
+        // editor dead and pruned it -- measured on 2022.3 with parallel import on. Asking the pipe
+        // first means a wrong pid can make a listing misreport, but never delete an editor that is
+        // answering.
+        //
         // Connecting is the whole probe. Sending a command would queue behind whatever the editor
         // is already running, turning a listing into a wait of unbounded length.
+        using (var client = new PipeClient(record.pipeName))
+        {
+            var connected = await client.ConnectAsync(ProbeTimeoutMs);
+            if (!connected.IsError)
+                return new InstanceEntry(record, InstanceState.Ready);
+        }
+
+        // Not answering. A live process means a domain reload in progress; only a dead one makes
+        // the record a leftover.
         return new InstanceEntry(
-            record, connected.IsError ? InstanceState.Reloading : InstanceState.Ready);
+            record, IsProcessAlive(record.pid) ? InstanceState.Reloading : InstanceState.Stale);
     }
 
     private static bool IsProcessAlive(int pid)
@@ -140,8 +150,9 @@ internal static class InstanceDirectory
     }
 
     /// <summary>
-    /// Deletes records whose process is gone. Called only where a listing was produced anyway, so
-    /// it costs nothing extra, and never called on a reloading editor.
+    /// Deletes records whose process is gone and whose pipe does not answer. Both conditions,
+    /// because either alone has been wrong: a dead pid with a live pipe was an import worker's pid
+    /// left in a live editor's record, and a live pid with a silent pipe is a domain reload.
     /// </summary>
     public static int PruneStale(IEnumerable<InstanceEntry> entries)
     {

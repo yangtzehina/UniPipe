@@ -63,7 +63,7 @@ gate exists to prevent.
 |---|---|
 | `ready` | the server answered; commands will be accepted |
 | `reloading` | the process is alive but the server is not answering — almost always a domain reload |
-| `stale` | the process is gone; the record is a leftover |
+| `stale` | the server is not answering *and* the process is gone; the record is a leftover |
 
 `reloading` is worth its own state because waiting is the right response to it and not to the
 others, and because a reloading editor is still a valid routing target — refusing to route to one
@@ -73,11 +73,28 @@ would make every recompile look like the editor had vanished.
 
 A record is a small JSON file in `~/.unicli/instances/`, named after the pipe. An editor that
 crashes leaves its file behind — there is no shutdown hook for a process that dies — so liveness is
-established by looking at the process and connecting to the pipe, never by the file's presence.
-`unicli instances` deletes the records whose process is gone, and says how many.
+established by connecting to the pipe and looking at the process, never by the file's presence.
+`unicli instances` deletes the records that are stale, and says how many; so does any command that
+resolves its editor through the registry, since ruling a stale record out costs a connect timeout.
+
+**The pipe decides, not the recorded pid.** The order was the other way round at first, and it was
+wrong in a way worth recording. Unity's asset import workers load every editor assembly, so they ran
+the same startup code as the editor and wrote their own pid into its record — and into
+`Library/UniCli/server.pid`. Measured on 2022.3 with parallel import on, from the first open of a
+fresh project: the record carried a worker's pid; when that worker exited, the pid-first check
+declared the editor dead and deleted it while it was still serving; addressing it by name then
+failed, and `unicli status` reported "running" beside a dead pid.
+
+Two fixes, one for each side. The editor now stands down in import workers — upstream's #163 for
+the bootstrap, and the same guard on the fork's own event sources. And the client asks the pipe
+first: a record whose pipe answers is `ready` whatever pid it holds. A wrong pid can make a listing
+misreport; it can no longer delete an editor that is answering.
 
 Probing is a connect and nothing more. Sending a command would queue behind whatever that editor is
 already running, turning a listing into a wait of unbounded length.
+
+Parallel import is off by default on 2022.3 (`EditorSettings.refreshImportMode = InProcess`), so
+this only bit projects that turned it on — which upstream's reporter had, on 6000.3.
 
 ## Lifetime
 
@@ -113,3 +130,9 @@ and from a directory outside any project; a second record was refused rather tha
 both paths listed and exit code 1; naming one resolved it; a record pointing at a dead process was
 pruned and the live ones were not. `UNICLI_PROJECT=src/UniCli.Unity` — a relative path, the old
 usage — behaved exactly as before.
+
+After the import-worker fix, on the same parallel-import project with two workers running: the
+record and `server.pid` both held the editor's pid; killing both workers left the editor `ready`,
+addressable by name from outside the project, and every command landed in the editor. With the
+record's pid deliberately overwritten by a dead one, the editor stayed `ready` and was not pruned;
+a genuine crash leftover — dead pid, silent pipe — still was.
